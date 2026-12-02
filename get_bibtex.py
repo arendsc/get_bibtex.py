@@ -1,4 +1,4 @@
-#!/bin/python3
+#!/usr/bin/env python3
 
 # get_bibtex.py - A command-line-based program to fetch BibTeX entries.
 # Copyright (C) 2024 Christian Arends
@@ -17,7 +17,6 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import requests
-import json
 import sys
 import argparse
 import re
@@ -51,7 +50,7 @@ def get_bibtex_crossref(doi, clipboard=False):
     query = f"https://api.crossref.org/works/{doi}/transform/application/x-bibtex"
 
     # Send the GET request
-    response = requests.get(query)
+    response = requests.get(query, timeout=10)
 
     # Check if the request was successful
     if response.status_code == 200:
@@ -63,8 +62,12 @@ def get_bibtex_crossref(doi, clipboard=False):
         # Copy the BibTeX entry to the clipboard if clipboard is True
         if clipboard:
             if pyperclip:
-                pyperclip.copy(bibtex)
-                print("\nThe following BibTeX entry has been copied to the clipboard:\n\n" + bibtex)
+                try:
+                    pyperclip.copy(bibtex)
+                    print("\nThe following BibTeX entry has been copied to the clipboard:\n\n" + bibtex)
+                except pyperclip.PyperclipException:
+                    print("\nCould not access the clipboard (on Linux, install xclip, xsel or wl-clipboard).", file=sys.stderr)
+                    print("\n" + bibtex)
             else:
                 print("\npyperclip is not installed. Please install it using 'pip install pyperclip' to copy the BibTeX entry to the clipboard.",
                       file=sys.stderr)
@@ -79,32 +82,26 @@ def get_bibtex_crossref(doi, clipboard=False):
         return None
 
 def get_doi(author_name, keywords=None, num_matches=20, clipboard=False, select=None):
-    # Initialize the base query string
-    query = "https://api.crossref.org/works?"
-
-    # Check if author is provided and append to the query
+    # Build the query parameters ('rows' sets the number of results)
+    params = {'rows': num_matches}
     if author_name:
-        # Replace spaces with "+"
-        author = author_name.replace(" ", "+")
-        query += f"query.author={author}"
-
-    # Check if keywords are provided and append to the query
+        params['query.author'] = author_name
     if keywords:
-        # Add '&' if author was also provided
-        if author_name:
-            query += "&"
-        query += f"query.title={keywords}"
+        params['query.title'] = keywords
 
-    # Send the GET request
-    response = requests.get(query)
+    # Send the GET request (requests takes care of encoding the parameters)
+    response = requests.get("https://api.crossref.org/works", params=params, timeout=10)
 
     # Check if the request was successful
     if response.status_code == 200:
         # Parse the JSON response
-        data = json.loads(response.text)
+        data = response.json()
 
         # Get the top matches
         matches = data['message']['items'][:num_matches]
+        if not matches:
+            print("No matches found.")
+            return None
 
         if select:
             choice = select - 1
@@ -113,20 +110,22 @@ def get_doi(author_name, keywords=None, num_matches=20, clipboard=False, select=
             for i, match in enumerate(matches, start=1):
                 # Handle case where 'author' key might not be present
                 author_list = match.get('author', [])
-                authors = [f"{a['given']} {a['family']}" for a in author_list] if author_list else ['Unknown']
-                pub_date = match.get('created', {}).get('date-time', 'Unknown')
+                authors = [f"{a.get('given', '')} {a.get('family', a.get('name', ''))}".strip() for a in author_list] if author_list else ['Unknown']
+                date_parts = (match.get('issued', {}).get('date-parts') or [[]])[0]
+                pub_date = "-".join(f"{part:02d}" for part in date_parts if part) or 'Unknown'
                 update_date = match.get('updated', {}).get('date-time', 'Unknown')
-                journal = match.get('container-title', ['Unknown'])[0]
-                print(f"{i}\n-\nAuthors: {authors}\nTitle: {match['title'][0]}\nJournal: {journal}\nPublished: {pub_date}\nDOI: {match['DOI']}\n")
+                journal = (match.get('container-title') or ['Unknown'])[0]
+                title = (match.get('title') or ['Unknown'])[0]
+                print(f"{i}\n-\nAuthors: {authors}\nTitle: {title}\nJournal: {journal}\nPublished: {pub_date}\nDOI: {match['DOI']}\n")
 
             try:
-                choice = int(input(f"Choose a match (1-{num_matches}): ")) - 1
+                choice = int(input(f"Choose a match (1-{len(matches)}): ")) - 1
             except ValueError:
                 print("Invalid input. Please enter a number.")
                 return None
 
-        if choice not in range(num_matches):
-            print(f"Invalid choice. Please enter a number between 1 and {num_matches}.")
+        if choice not in range(len(matches)):
+            print(f"Invalid choice. Please enter a number between 1 and {len(matches)}.")
             return None
 
         # Get the BibTeX entry for the chosen match
